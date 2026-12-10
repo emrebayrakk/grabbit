@@ -358,13 +358,19 @@ async fn run_inner(m: &Arc<Manager>, item: &Arc<Item>, cancel: &CancellationToke
     }
 
     // Birleştir; ses ayrıysa görüntüyle tek dosyaya kat
-    let join = |list: &[Part], out: PathBuf| {
+    // TS parçalarında (fMP4 değil) başa eklenmiş sahte görsel başlıkları atlanır
+    let join = |list: &[Part], out: PathBuf, ts: bool| {
         let files: Vec<PathBuf> = list.iter().map(|p| dir.join(&p.file)).collect();
         async move {
             tokio::task::spawn_blocking(move || -> std::io::Result<()> {
                 let mut w = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&out)?);
                 for f in files {
-                    std::io::copy(&mut std::fs::File::open(f)?, &mut w)?;
+                    if ts {
+                        let buf = std::fs::read(f)?;
+                        std::io::Write::write_all(&mut w, &buf[ts_start(&buf)..])?;
+                    } else {
+                        std::io::copy(&mut std::fs::File::open(f)?, &mut w)?;
+                    }
                 }
                 std::io::Write::flush(&mut w)
             })
@@ -373,13 +379,14 @@ async fn run_inner(m: &Arc<Manager>, item: &Arc<Item>, cancel: &CancellationToke
             .map_err(AppError::from)
         }
     };
+    let audio_map = audio.as_ref().is_some_and(|(_, mp)| mp.is_some());
     if audio_parts.is_empty() {
-        join(&video_parts, temp.clone()).await?;
+        join(&video_parts, temp.clone(), map.is_none()).await?;
     } else {
         let v = dir.join("video.av");
         let a = dir.join("audio.av");
-        join(&video_parts, v.clone()).await?;
-        join(&audio_parts, a.clone()).await?;
+        join(&video_parts, v.clone(), map.is_none()).await?;
+        join(&audio_parts, a.clone(), !audio_map).await?;
         let ext = crate::util::ext_of(&item.lock().filename);
         mux_av(mux.as_ref().unwrap(), &v, &a, &temp, &ext).await?;
     }
@@ -400,6 +407,34 @@ async fn run_inner(m: &Arc<Manager>, item: &Arc<Item>, cancel: &CancellationToke
     }
     m.emit_completed(item);
     Ok(())
+}
+
+/// MPEG-TS verisinin başladığı yer: art arda beş paketin eşzamanlama baytı (0x47) tutmalı.
+/// Parça zaten 0x47 ile başlıyorsa ya da TS değilse (ör. ADTS ses) hiçbir şey atlanmaz.
+fn ts_start(buf: &[u8]) -> usize {
+    if buf.first() == Some(&0x47) {
+        return 0;
+    }
+    const RUN: usize = 5; // art arda bu kadar paket: rastgele veride yanlış eşleşme olmaz
+    let limit = buf.len().saturating_sub(188 * (RUN - 1)).min(1 << 20);
+    (0..limit).find(|&i| (0..RUN).all(|k| buf[i + 188 * k] == 0x47)).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod ts_tests {
+    #[test]
+    fn skips_fake_image_header() {
+        let mut seg = b"\x89PNG\r\n\x1a\nfake-image-bytes".to_vec();
+        let start = seg.len();
+        for _ in 0..6 {
+            let mut pkt = vec![0u8; 188];
+            pkt[0] = 0x47;
+            seg.extend(pkt);
+        }
+        assert_eq!(super::ts_start(&seg), start);
+        assert_eq!(super::ts_start(&seg[start..]), 0);
+        assert_eq!(super::ts_start(b"\xff\xf1 adts audio"), 0);
+    }
 }
 
 fn estimate(d: &mut crate::item::ItemData) {

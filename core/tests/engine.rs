@@ -553,6 +553,29 @@ async fn engine_suite() {
     })
     .await;
 
+    s.case("HLS: ana liste yok, görüntü ve ses listeleri ayrı gelir (eklentiden audioUrl) → birleştirilir", async {
+        let ff_log = tmp.join("fake-ffmpeg-2.log");
+        std::env::set_var("FAKE_FFMPEG_LOG", &ff_log);
+        *m.tools.ffmpeg_override.lock().unwrap() = Some(Cmd { program: PathBuf::from(env!("CARGO_BIN_EXE_fake-ffmpeg")), args: vec![] });
+        let r: Result<(), String> = async {
+            let snap = add1(
+                &m,
+                json!({ "url": format!("{base}/hls/high.m3u8"), "audioUrl": format!("{base}/hls/aud-tr.m3u8"), "kind": "hls", "filename": "Dizi.ts" }),
+            )
+            .await;
+            let d = wait_for(&m, snap["id"].as_str().unwrap(), &["completed", "error"]).await;
+            eq!(d["status"], "completed");
+            eq!(d["filename"], "Dizi.mp4");
+            let expected: Vec<u8> = HLS_ALL.iter().copied().chain(AUD_TR.concat()).collect();
+            eq!(sha(&read(&d)), sha(&expected));
+            Ok(())
+        }
+        .await;
+        *m.tools.ffmpeg_override.lock().unwrap() = None;
+        r
+    })
+    .await;
+
     s.case("HLS: ayrı ses var ama FFmpeg yoksa indirmeden önce anlaşılır hata", async {
         let snap = add1(&m, json!({ "url": format!("{base}/hls/av-master.m3u8"), "filename": "Film2" })).await;
         let d = wait_for(&m, snap["id"].as_str().unwrap(), &["completed", "error"]).await;

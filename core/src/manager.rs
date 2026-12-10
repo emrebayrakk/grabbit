@@ -55,6 +55,7 @@ pub struct NewEntry {
     pub probe_info: Option<Value>,
     pub kind: Option<String>,
     pub variant_url: Option<String>,
+    pub audio_url: Option<String>,
     pub quality: Option<String>,
 }
 
@@ -435,6 +436,7 @@ impl Manager {
         let mut d = ItemData::new(uuid::Uuid::new_v4().to_string(), kind, url.clone());
         if kind == "hls" {
             d.variant_url = e.variant_url.as_deref().map(normalize_url).transpose()?;
+            d.audio_url = e.audio_url.as_deref().map(normalize_url).transpose()?;
         }
         if kind == "media" {
             d.quality = Some(

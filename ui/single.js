@@ -259,6 +259,7 @@ async function startDownload(startNow) {
     dir: S.dir || undefined,
     kind: isHls ? 'hls' : isMedia ? 'media' : undefined,
     variantUrl: isHls ? S.variant || p.variantUrl : undefined,
+    audioUrl: isHls ? p.audioUrl : undefined,
     quality: isMedia ? S.quality : undefined,
     cookie: p.cookie,
     jar: p.jar,

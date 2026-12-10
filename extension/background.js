@@ -199,6 +199,98 @@ function partOfMaster(master, url) {
   return !!(master.variants?.some((v) => v.url === url) || master.related?.includes(url));
 }
 
+// Parçanın ilk baytlarından listenin görüntü mü yalnızca ses mi taşıdığını anlar.
+const TS_VIDEO = new Set([0x01, 0x02, 0x10, 0x1b, 0x24, 0x42, 0xea]);
+const TS_AUDIO = new Set([0x03, 0x04, 0x0f, 0x11, 0x81, 0x87]);
+
+function tsTrack(b) {
+  // Bazı siteler parçaların başına sahte görsel başlığı ekler: gerçek akış ilk eşzamanlama baytında başlar
+  let off = -1;
+  for (let i = 0; i + 376 < b.length; i++) {
+    if (b[i] === 0x47 && b[i + 188] === 0x47 && b[i + 376] === 0x47) {
+      off = i;
+      break;
+    }
+  }
+  if (off < 0) return null;
+  let pmt = -1;
+  for (let p = off; p + 188 <= b.length && b[p] === 0x47; p += 188) {
+    const pid = ((b[p + 1] & 0x1f) << 8) | b[p + 2];
+    const afc = (b[p + 3] >> 4) & 3;
+    if (!(b[p + 1] & 0x40) || afc === 2) continue;
+    let i = p + 4;
+    if (afc === 3) i += 1 + b[i];
+    i += 1 + b[i]; // pointer_field
+    if (i + 12 > p + 188) continue;
+    const end = Math.min(i + 3 + (((b[i + 1] & 0x0f) << 8) | b[i + 2]) - 4, p + 188);
+    if (pid === 0 && pmt < 0) {
+      for (let j = i + 8; j + 4 <= end; j += 4) {
+        if (((b[j] << 8) | b[j + 1]) !== 0) {
+          pmt = ((b[j + 2] & 0x1f) << 8) | b[j + 3];
+          break;
+        }
+      }
+    } else if (pid === pmt) {
+      let video = false;
+      let audio = false;
+      for (let j = i + 12 + (((b[i + 10] & 0x0f) << 8) | b[i + 11]); j + 5 <= end; j += 5 + (((b[j + 3] & 0x0f) << 8) | b[j + 4])) {
+        if (TS_VIDEO.has(b[j])) video = true;
+        else if (TS_AUDIO.has(b[j])) audio = true;
+      }
+      return video ? 'video' : audio ? 'audio' : null;
+    }
+  }
+  return null;
+}
+
+function mp4Track(b) {
+  let video = false;
+  let audio = false;
+  for (let i = 0; i + 16 <= b.length; i++) {
+    if (b[i] !== 0x68 || b[i + 1] !== 0x64 || b[i + 2] !== 0x6c || b[i + 3] !== 0x72) continue; // 'hdlr'
+    const h = String.fromCharCode(b[i + 12], b[i + 13], b[i + 14], b[i + 15]);
+    if (h === 'vide') video = true;
+    if (h === 'soun') audio = true;
+  }
+  return video ? 'video' : audio ? 'audio' : null;
+}
+
+async function headBytes(url, max = 256 * 1024) {
+  const res = await fetch(url, { credentials: 'include', headers: { Range: `bytes=0-${max - 1}` }, signal: AbortSignal.timeout(8000) });
+  if (!res.ok || !res.body) return null;
+  const reader = res.body.getReader();
+  const out = new Uint8Array(max);
+  let n = 0;
+  while (n < max) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const take = Math.min(value.length, max - n);
+    out.set(value.subarray(0, take), n);
+    n += take;
+  }
+  reader.cancel().catch(() => {});
+  return out.subarray(0, n);
+}
+
+/** Tek kalite listesi: 'video' | 'audio' | null (anlaşılamadı) */
+async function sniffTrack(text, url) {
+  const lines = text.split(/\r?\n/);
+  const seg = lines.find((l) => l.trim() && !l.startsWith('#'))?.trim();
+  if (!seg) return null;
+  const map = /#EXT-X-MAP:.*?URI="([^"]+)"/.exec(text)?.[1];
+  const key = lines.find((l) => l.startsWith('#EXT-X-KEY'));
+  const nameHint = () => (/(^|[/_.-])audio([/_.\-\d]|$)/i.test(new URL(url).pathname) ? 'audio' : null);
+  try {
+    if (/\.(aac|mp3|ac3|ec3|eac3|m4a|opus)$/i.test(new URL(seg, url).pathname)) return 'audio';
+    // Şifreli TS parçaların içi okunamaz (fMP4'te başlangıç parçası şifresizdir)
+    if (key && !/METHOD=NONE/i.test(key) && !map) return nameHint();
+    const b = await headBytes(new URL(map || seg, url).toString());
+    return (b && (map ? mp4Track(b) : tsTrack(b) || mp4Track(b))) || nameHint();
+  } catch {
+    return nameHint();
+  }
+}
+
 async function inspectHls(url, nested = false) {
   try {
     const res = await fetch(url, { credentials: 'include', signal: AbortSignal.timeout(6000) });
@@ -228,7 +320,10 @@ async function inspectHls(url, nested = false) {
     }
     let duration = 0;
     for (const m of text.matchAll(/#EXTINF:([\d.]+)/g)) duration += parseFloat(m[1]);
-    return { master: false, live: !text.includes('#EXT-X-ENDLIST'), duration };
+    const live = !text.includes('#EXT-X-ENDLIST');
+    // Ana listesi yakalanmayan (sayfada üretilen) akışlarda görüntü ve ses ayrı listelerdir: hangisi olduğunu bil
+    const track = nested || live ? null : await sniffTrack(text, url);
+    return { master: false, live, duration, track };
   } catch {
     return null;
   }
@@ -262,6 +357,12 @@ chrome.webRequest.onHeadersReceived.addListener(
           item.quality = info.best ? `${info.best}p` : '';
         } else if (info) {
           item.duration = info.duration;
+          item.track = info.track;
+          // Yalnızca ses: tek başına gösterilmez, aynı süreli görüntü listesiyle birlikte gönderilir
+          if (info.track === 'audio') {
+            item.audioOnly = true;
+            item.hidden = true;
+          }
         }
       }
       // inspectHls beklerken sayfa yenilenmiş olabilir: listeyi yeniden oku
@@ -290,7 +391,18 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 /** Bir medya öğesini uygulamaya gönderir. */
-async function sendMedia(item, { pageUrl, title } = {}) {
+/** Ana listesi olmayan görüntü listesine eşlik eden ayrı ses listesi (aynı sekmede, aynı süreli) */
+async function audioPartner(item, tabId) {
+  if (tabId == null || item.type !== 'hls' || item.variants || item.track === 'audio') return undefined;
+  const list = await getMedia(tabId);
+  const masters = list.filter((m) => m.variants);
+  const near = (d) => !(item.duration > 0) || !(d > 0) || Math.abs(d - item.duration) <= Math.max(3, item.duration * 0.01);
+  return list
+    .filter((m) => m.audioOnly && m.url !== item.url && near(m.duration) && !masters.some((ms) => partOfMaster(ms, m.url)))
+    .sort((a, b) => (b.time || 0) - (a.time || 0))[0]?.url;
+}
+
+async function sendMedia(item, { pageUrl, title, tabId } = {}) {
   if (item.type === 'page') {
     // Video sitesi: sayfa adresi uygulamadaki video motoruna gider (kalite orada seçilir)
     return send({
@@ -307,6 +419,7 @@ async function sendMedia(item, { pageUrl, title } = {}) {
       url: item.url,
       kind: 'hls',
       variantUrl: item.variantUrl,
+      audioUrl: await audioPartner(item, tabId),
       filename: name,
       referer: item.referer || pageUrl,
       ...(await cookieData(item.url))
@@ -420,7 +533,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         const best = bestMedia(await getMedia(tab.id), type);
         // Yakalanan dosya yoksa video motoru sayfayı çözmeyi denesin
         if (!best) return await sendMedia({ type: 'page', url: pageUrl }, { pageUrl });
-        return await sendMedia(best, { pageUrl, title: tab.title });
+        return await sendMedia(best, { pageUrl, title: tab.title, tabId: tab.id });
       }
       case 'ti-sel': {
         const urls = await collect(tab.id, 'selection');
@@ -506,7 +619,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         const tab = sender.tab || (msg.tabId != null ? await chrome.tabs.get(msg.tabId) : null);
         try {
           // İstek bir iframe'deki oynatıcıdan geldiyse Referer o çerçevenin adresidir, sekmenin değil
-          await sendMedia(msg.item, { pageUrl: sender.url || tab?.url, title: tab?.title });
+          await sendMedia(msg.item, { pageUrl: sender.url || tab?.url, title: tab?.title, tabId: tab?.id });
           return { ok: true };
         } catch {
           return { ok: false, error: tiT('appNotOpen') };
