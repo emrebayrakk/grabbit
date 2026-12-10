@@ -143,6 +143,9 @@ pub struct ItemData {
     pub variant_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_url: Option<String>,
+    /// Ana listesi olmayan akışta sekmede yakalanan diğer listeler: görüntü/ses hangisi, indirmeden önce anlaşılır
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alt_urls: Vec<String>,
     #[serde(default)]
     pub total_segments: u32,
     #[serde(default)]
@@ -190,6 +193,7 @@ impl ItemData {
             completed_at: None,
             variant_url: None,
             audio_url: None,
+            alt_urls: Vec::new(),
             total_segments: 0,
             done_segments: 0,
             downloaded: 0,

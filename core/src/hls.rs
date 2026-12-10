@@ -205,6 +205,20 @@ pub async fn run_hls(m: Arc<Manager>, item: Arc<Item>, cancel: CancellationToken
 }
 
 async fn run_inner(m: &Arc<Manager>, item: &Arc<Item>, cancel: &CancellationToken) -> Result<()> {
+    // Sekmede yakalanan diğer listeler: yanlış (yalnızca ses) liste seçildiyse görüntüyü bul, sesi eşleştir
+    let alts = std::mem::take(&mut item.lock().alt_urls);
+    if !alts.is_empty() && item.lock().audio_url.is_none() {
+        let (url, headers, auth) = {
+            let d = item.lock();
+            (d.url.clone(), d.headers.clone(), d.auth.clone())
+        };
+        if let Some((video, audio)) = resolve_split(&url, &alts, &headers, &auth).await {
+            let mut d = item.lock();
+            d.url = video;
+            d.audio_url = audio;
+        }
+        m.save_soon();
+    }
     let (url, headers, auth, variant_url) = {
         let d = item.lock();
         (d.url.clone(), d.headers.clone(), d.auth.clone(), d.variant_url.clone())
@@ -409,6 +423,180 @@ async fn run_inner(m: &Arc<Manager>, item: &Arc<Item>, cancel: &CancellationToke
     Ok(())
 }
 
+// ------------------------------------------------------------ görüntü / ses ayrımı
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct TrackInfo {
+    video: bool,
+    audio: bool,
+    /// İçerik okunamadıysa (şifreli) yalnızca boyuta bakılır
+    known: bool,
+    /// İlk parçanın boyutu: görüntü listesinin parçaları sesinkinden kat kat büyüktür
+    size: u64,
+    duration: f64,
+}
+
+const TS_VIDEO: [u8; 7] = [0x01, 0x02, 0x10, 0x1b, 0x24, 0x42, 0xea];
+const TS_AUDIO: [u8; 6] = [0x03, 0x04, 0x0f, 0x11, 0x81, 0x87];
+
+/// MPEG-TS: PAT → PMT içindeki akış türleri. (görüntü var mı, ses var mı)
+fn ts_tracks(buf: &[u8]) -> Option<(bool, bool)> {
+    let b = &buf[ts_start(buf)..];
+    let mut pmt: Option<u16> = None;
+    for p in b.chunks_exact(188).take_while(|p| p[0] == 0x47) {
+        let pid = (((p[1] & 0x1f) as u16) << 8) | p[2] as u16;
+        let afc = (p[3] >> 4) & 3;
+        if p[1] & 0x40 == 0 || afc == 2 {
+            continue;
+        }
+        let mut i = 4usize;
+        if afc == 3 {
+            i += 1 + p[4] as usize;
+        }
+        if i >= 188 {
+            continue;
+        }
+        i += 1 + p[i] as usize;
+        if i + 12 > 188 {
+            continue;
+        }
+        let sec_len = (((p[i + 1] & 0x0f) as usize) << 8) | p[i + 2] as usize;
+        let end = (i + 3 + sec_len).saturating_sub(4).min(188);
+        if pid == 0 && pmt.is_none() {
+            let mut j = i + 8;
+            while j + 4 <= end {
+                if (((p[j] as u16) << 8) | p[j + 1] as u16) != 0 {
+                    pmt = Some((((p[j + 2] & 0x1f) as u16) << 8) | p[j + 3] as u16);
+                    break;
+                }
+                j += 4;
+            }
+        } else if Some(pid) == pmt {
+            let (mut v, mut a) = (false, false);
+            let mut j = i + 12 + ((((p[i + 10] & 0x0f) as usize) << 8) | p[i + 11] as usize);
+            while j + 5 <= end {
+                v |= TS_VIDEO.contains(&p[j]);
+                a |= TS_AUDIO.contains(&p[j]);
+                j += 5 + ((((p[j + 3] & 0x0f) as usize) << 8) | p[j + 4] as usize);
+            }
+            return (v || a).then_some((v, a));
+        }
+    }
+    None
+}
+
+/// fMP4 başlangıç parçası: 'hdlr' kutusundaki tür (vide/soun)
+fn mp4_tracks(b: &[u8]) -> Option<(bool, bool)> {
+    let (mut v, mut a) = (false, false);
+    for i in 0..b.len().saturating_sub(16) {
+        if &b[i..i + 4] == b"hdlr" {
+            v |= &b[i + 12..i + 16] == b"vide";
+            a |= &b[i + 12..i + 16] == b"soun";
+        }
+    }
+    (v || a).then_some((v, a))
+}
+
+async fn head_bytes(url: &str, headers: &Headers, auth: &Auth, max: usize) -> Result<(Vec<u8>, u64)> {
+    let (res, _) = request(url, headers, auth, Some(&format!("bytes=0-{}", max - 1))).await?;
+    if !res.status().is_success() {
+        return Err(AppError::http(res.status().as_u16()));
+    }
+    let total = res
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(crate::util::parse_content_range)
+        .map(|(_, _, t)| t.max(0) as u64)
+        .or(res.content_length())
+        .unwrap_or(0);
+    let mut out = Vec::with_capacity(max);
+    let mut stream = res.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        out.extend_from_slice(&chunk?);
+        if out.len() >= max {
+            out.truncate(max);
+            break;
+        }
+    }
+    let total = if total == 0 { out.len() as u64 } else { total };
+    Ok((out, total))
+}
+
+async fn track_info(url: &str, headers: &Headers, auth: &Auth) -> Option<TrackInfo> {
+    let fut = async {
+        let (text, final_url) = fetch_text(url, headers, auth).await.ok()?;
+        let Playlist::Media { segments, map, duration, end_list } = parse_playlist(&text, &final_url).ok()? else { return None };
+        if !end_list || segments.is_empty() {
+            return None;
+        }
+        let seg = &segments[segments.len().min(2) / 2]; // ilk parça bazen kısa/boş olur: varsa ikincisi
+        let mut info = TrackInfo { duration, ..Default::default() };
+        if let Ok((_, size)) = head_bytes(&seg.url, headers, auth, 1).await {
+            info.size = size;
+        }
+        let encrypted = seg.key.as_ref().is_some_and(|k| k.method != "NONE");
+        let target = map.clone().or_else(|| (!encrypted).then(|| seg.url.clone()));
+        if let Some(t) = target {
+            if let Ok((b, _)) = head_bytes(&t, headers, auth, 256 * 1024).await {
+                let found = if map.is_some() { mp4_tracks(&b) } else { ts_tracks(&b).or_else(|| mp4_tracks(&b)) };
+                if let Some((v, a)) = found {
+                    info.video = v;
+                    info.audio = a;
+                    info.known = true;
+                }
+            }
+        }
+        Some(info)
+    };
+    tokio::time::timeout(Duration::from_secs(20), fut).await.ok().flatten()
+}
+
+/// Seçilen liste ve sekmedeki diğer listelerden (görüntü adresi, ayrı ses adresi) çıkarır.
+/// Bir şey anlaşılamazsa None: indirme seçilen adresle olduğu gibi sürer.
+async fn resolve_split(main: &str, alts: &[String], headers: &Headers, auth: &Auth) -> Option<(String, Option<String>)> {
+    let urls: Vec<String> = std::iter::once(main.to_string()).chain(alts.iter().cloned()).collect();
+    let infos = futures_util::future::join_all(urls.iter().map(|u| track_info(u, headers, auth))).await;
+    let main_info = infos[0].clone()?;
+    let cands: Vec<(String, TrackInfo)> = urls.into_iter().zip(infos).filter_map(|(u, i)| i.map(|i| (u, i))).collect();
+    pick_split(main, &main_info, &cands)
+}
+
+fn pick_split(main: &str, main_info: &TrackInfo, cands: &[(String, TrackInfo)]) -> Option<(String, Option<String>)> {
+    // Yalnızca aynı süreli listeler aynı bölümün parçasıdır (reklamlar, fragmanlar elenir)
+    let near = |d: f64| main_info.duration <= 0.0 || d <= 0.0 || (d - main_info.duration).abs() <= (main_info.duration * 0.01).max(3.0);
+    let same: Vec<&(String, TrackInfo)> = cands.iter().filter(|(_, i)| near(i.duration)).collect();
+    let is_video = |i: &TrackInfo| i.known && i.video;
+    let is_audio = |i: &TrackInfo| i.known && i.audio && !i.video;
+    let video = same
+        .iter()
+        .filter(|(_, i)| is_video(i))
+        .max_by_key(|(u, i)| (u == main, i.size))
+        .map(|(u, i)| (u.clone(), i.clone()))
+        .or_else(|| {
+            // İçerik okunamadı (şifreli): en büyük parçalı liste görüntüdür, yeter ki belirgin büyük olsun
+            let mut by_size: Vec<_> = same.iter().filter(|(_, i)| !i.known && i.size > 0).collect();
+            by_size.sort_by_key(|(_, i)| std::cmp::Reverse(i.size));
+            match by_size.as_slice() {
+                [big, small, ..] if big.1.size >= small.1.size * 3 => Some((big.0.clone(), TrackInfo { video: true, ..big.1.clone() })),
+                _ => None,
+            }
+        })?;
+    if video.1.audio && video.1.known {
+        return Some((video.0, None)); // görüntü listesi sesi de taşıyor
+    }
+    // Ses: seçilen liste sesse o (kullanıcının/oynatıcının dili), değilse en son yakalanan ses listesi
+    let audio = same
+        .iter()
+        .filter(|(u, i)| *u != video.0 && (is_audio(i) || (!i.known && i.size > 0 && i.size * 3 <= video.1.size)))
+        .max_by_key(|(u, _)| u == main)
+        .map(|(u, _)| u.clone());
+    if video.0 == main && audio.is_none() {
+        return None;
+    }
+    Some((video.0, audio))
+}
+
 /// MPEG-TS verisinin başladığı yer: art arda beş paketin eşzamanlama baytı (0x47) tutmalı.
 /// Parça zaten 0x47 ile başlıyorsa ya da TS değilse (ör. ADTS ses) hiçbir şey atlanmaz.
 fn ts_start(buf: &[u8]) -> usize {
@@ -418,6 +606,40 @@ fn ts_start(buf: &[u8]) -> usize {
     const RUN: usize = 5; // art arda bu kadar paket: rastgele veride yanlış eşleşme olmaz
     let limit = buf.len().saturating_sub(188 * (RUN - 1)).min(1 << 20);
     (0..limit).find(|&i| (0..RUN).all(|k| buf[i + 188 * k] == 0x47)).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::{pick_split, TrackInfo};
+    fn t(video: bool, audio: bool, size: u64, duration: f64) -> TrackInfo {
+        TrackInfo { video, audio, known: true, size, duration }
+    }
+    #[test]
+    fn audio_selected_finds_video() {
+        let a = t(false, true, 170_000, 2654.0);
+        let v = t(true, false, 1_400_000, 2655.0);
+        let ad = t(true, true, 900_000, 15.0); // reklam
+        let c = vec![("a".into(), a.clone()), ("v".into(), v), ("ad".into(), ad)];
+        assert_eq!(pick_split("a", &a, &c), Some(("v".into(), Some("a".into()))));
+    }
+    #[test]
+    fn video_selected_gets_audio() {
+        let v = t(true, false, 1_400_000, 2655.0);
+        let c = vec![("v".into(), v.clone()), ("tr".into(), t(false, true, 170_000, 2654.0))];
+        assert_eq!(pick_split("v", &v, &c), Some(("v".into(), Some("tr".into()))));
+    }
+    #[test]
+    fn muxed_stream_left_alone() {
+        let v = t(true, true, 1_400_000, 2655.0);
+        let c = vec![("v".into(), v.clone())];
+        assert_eq!(pick_split("v", &v, &c), Some(("v".into(), None)));
+    }
+    #[test]
+    fn encrypted_uses_segment_size() {
+        let u = |size| TrackInfo { size, duration: 600.0, ..Default::default() };
+        let c = vec![("a".into(), u(160_000)), ("v".into(), u(1_200_000))];
+        assert_eq!(pick_split("a", &u(160_000), &c), Some(("v".into(), Some("a".into()))));
+    }
 }
 
 #[cfg(test)]

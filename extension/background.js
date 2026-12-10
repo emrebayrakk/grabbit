@@ -402,6 +402,17 @@ async function audioPartner(item, tabId) {
     .sort((a, b) => (b.time || 0) - (a.time || 0))[0]?.url;
 }
 
+/** Ana listesi olmayan akışta sekmedeki diğer tek listeler: uygulama hangisinin görüntü/ses olduğunu kendisi yoklar
+ *  (sunucu eklentinin isteğini reddetse bile uygulama oynatıcının Referer'ıyla ister) */
+async function siblingStreams(item, tabId) {
+  if (tabId == null || item.type !== 'hls' || item.variants) return [];
+  return (await getMedia(tabId))
+    .filter((m) => m.type === 'hls' && !m.variants && m.url !== item.url)
+    .sort((a, b) => (b.time || 0) - (a.time || 0))
+    .slice(0, 8)
+    .map((m) => m.url);
+}
+
 async function sendMedia(item, { pageUrl, title, tabId } = {}) {
   if (item.type === 'page') {
     // Video sitesi: sayfa adresi uygulamadaki video motoruna gider (kalite orada seçilir)
@@ -420,6 +431,7 @@ async function sendMedia(item, { pageUrl, title, tabId } = {}) {
       kind: 'hls',
       variantUrl: item.variantUrl,
       audioUrl: await audioPartner(item, tabId),
+      alternates: await siblingStreams(item, tabId),
       filename: name,
       referer: item.referer || pageUrl,
       ...(await cookieData(item.url))

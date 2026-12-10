@@ -571,7 +571,7 @@ async fn handle_bridge_add(app: &AppState, req: AddRequest) {
             // IDM'deki "Dosya bilgisi" penceresi: ana pencereyi açmadan sor
             let payload = json!({
                 "url": req.urls[0], "filename": req.filename, "cookie": req.cookie, "jar": req.jar,
-                "headers": req.headers, "kind": req.kind, "variantUrl": req.variant_url, "audioUrl": req.audio_url, "quality": req.quality, "source": req.source,
+                "headers": req.headers, "kind": req.kind, "variantUrl": req.variant_url, "audioUrl": req.audio_url, "alternates": req.alternates, "quality": req.quality, "source": req.source,
             });
             open_single(app, None, Some(payload));
         } else {
@@ -593,6 +593,7 @@ async fn handle_bridge_add(app: &AppState, req: AddRequest) {
             kind: req.kind.clone(),
             variant_url: req.variant_url.clone(),
             audio_url: req.audio_url.clone(),
+            alternates: Some(req.alternates.clone()),
             quality: req.quality.clone(),
             ..Default::default()
         })

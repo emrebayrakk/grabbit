@@ -26,6 +26,7 @@ pub struct AddRequest {
     pub variant_url: Option<String>,
     /// Ana listesi olmayan akışta ayrı ses listesi
     pub audio_url: Option<String>,
+    pub alternates: Vec<String>,
     pub quality: Option<String>,
     pub filename: Option<String>,
     pub cookie: Option<String>,
@@ -171,6 +172,7 @@ async fn handle(
             kind: p["kind"].as_str().filter(|k| *k == "hls" || *k == "media").map(str::to_string),
             variant_url: is_http(&p["variantUrl"]),
             audio_url: is_http(&p["audioUrl"]),
+            alternates: p["alternates"].as_array().map(|a| a.iter().filter_map(is_http).take(8).collect()).unwrap_or_default(),
             quality: p["quality"].as_str().filter(|q| QUALITIES.contains(q)).map(str::to_string),
             filename: s(&p["filename"], 200),
             cookie: if single { s(&p["cookie"], 16000) } else { None },

@@ -56,6 +56,7 @@ pub struct NewEntry {
     pub kind: Option<String>,
     pub variant_url: Option<String>,
     pub audio_url: Option<String>,
+    pub alternates: Option<Vec<String>>,
     pub quality: Option<String>,
 }
 
@@ -437,6 +438,7 @@ impl Manager {
         if kind == "hls" {
             d.variant_url = e.variant_url.as_deref().map(normalize_url).transpose()?;
             d.audio_url = e.audio_url.as_deref().map(normalize_url).transpose()?;
+            d.alt_urls = e.alternates.iter().flatten().filter_map(|u| normalize_url(u).ok()).filter(|u| *u != url).take(8).collect();
         }
         if kind == "media" {
             d.quality = Some(
@@ -873,7 +875,7 @@ impl Manager {
 
     // ---- kalıcılık ----
 
-    fn save_soon(&self) {
+    pub(crate) fn save_soon(&self) {
         if self.save_pending.swap(true, Ordering::SeqCst) {
             return;
         }
