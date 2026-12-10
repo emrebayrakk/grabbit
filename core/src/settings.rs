@@ -45,6 +45,8 @@ pub struct Settings {
     pub schedule: Schedule,
     /// İlk açılış kurulumu (video motoru + tarayıcı eklentisi) gösterildi mi
     pub onboarded: bool,
+    /// GitHub'daki yeni sürümleri kendiliğinden denetle
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -70,6 +72,7 @@ impl Default for Settings {
             media_quality: "1080".into(),
             schedule: Schedule::default(),
             onboarded: false,
+            auto_update: true,
         }
     }
 }

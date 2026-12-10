@@ -54,6 +54,9 @@ Multi-connection downloads · Resume anything · Browser integration · Videos, 
 
 > Chrome doesn’t let apps install extensions silently, so the extension needs one manual click. Once it is published in the stores, this becomes one-click. Both steps are also available later in **Settings → Browser & clipboard**.
 
+### Updates
+Grabbit checks GitHub for new releases on its own (at startup and every 12 hours; can be turned off in **Settings → General**). When one is out, an **Update available** button appears in the sidebar: click **Update now** and Grabbit downloads the installer, verifies it with SHA-256, installs it and reopens. Your downloads are saved and continue afterwards. The browser extension that ships with the app reloads itself to the new version, so you don’t have to touch `chrome://extensions` again.
+
 ## Features
 
 ### Speed and reliability

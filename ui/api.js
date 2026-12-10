@@ -46,6 +46,9 @@
     openFolder: (dir) => invoke('app_open_folder', { dir: dir || null }),
     openUrl: (url) => invoke('app_open_url', { url }),
     quit: () => invoke('app_quit'),
+    updateState: () => invoke('update_state'),
+    checkUpdate: () => invoke('update_check'),
+    installUpdate: () => invoke('update_install'),
     on: (channel, cb) => {
       const off = webview.listen(channel, (e) => cb(e.payload));
       return () => off.then((un) => un());

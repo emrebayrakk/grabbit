@@ -40,6 +40,10 @@ pub trait BridgeHandler: Send + Sync + 'static {
     fn on_prefetch(&self, req: AddRequest);
     fn on_ping(&self, name: &str, ext_version: &str, verified: bool);
     fn lang(&self) -> String;
+    /// Uygulamayla gelen eklentinin sürümü: eski sürümdeki eklenti kendini yeniden yükler
+    fn ext_version(&self) -> String {
+        String::new()
+    }
 }
 
 #[derive(Clone)]
@@ -142,6 +146,7 @@ async fn handle(
                 "ok": true, "app": "Grabbit", "version": ctx.version,
                 "browser": w.filter(|(_, v)| *v).map(|(n, _)| n),
                 "lang": ctx.handler.lang(),
+                "extVersion": ctx.handler.ext_version(),
             }),
         );
     }

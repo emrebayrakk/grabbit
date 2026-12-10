@@ -68,7 +68,113 @@ async function init() {
     });
   });
   window.addEventListener('resize', () => renderDetails(true));
+  initUpdates();
   maybeOnboard();
+}
+
+// ---------------------------------------------------------------- güncelleme
+
+const upd = { current: '', available: null, installing: false, error: null, checking: false, checked: false };
+
+async function initUpdates() {
+  Object.assign(upd, await api.updateState());
+  renderUpdate();
+  api.on('update', (u) => {
+    Object.assign(upd, u);
+    renderUpdate();
+  });
+  api.on('update-progress', (p) => {
+    const bar = $('#updateBar');
+    bar.hidden = false;
+    if (p.phase === 'launching') {
+      bar.firstElementChild.style.width = '100%';
+      setUpdateMsg(t('update.launching'));
+      return;
+    }
+    const pct = p.total ? Math.min(100, (p.received / p.total) * 100) : 0;
+    bar.firstElementChild.style.width = pct.toFixed(1) + '%';
+    setUpdateMsg(t('update.downloading', { got: fmtBytes(p.received), total: fmtBytes(p.total) }));
+  });
+  api.on('update-open', () => upd.available && openUpdate());
+  $('#updatePill').addEventListener('click', openUpdate);
+  $('#updateInstallBtn').addEventListener('click', installUpdate);
+  $('#updatePage').addEventListener('click', (e) => {
+    e.preventDefault();
+    if (upd.available?.page) api.openUrl(upd.available.page);
+  });
+  $('#updateCheckBtn').addEventListener('click', async () => {
+    upd.checking = true;
+    renderUpdate();
+    try {
+      Object.assign(upd, await api.checkUpdate());
+      if (upd.available) openUpdate();
+    } catch (err) {
+      upd.error = String(err?.message || err);
+    }
+    upd.checking = false;
+    upd.checked = true;
+    renderUpdate();
+  });
+}
+
+function setUpdateMsg(text, err = false) {
+  const m = $('#updateMsg');
+  m.textContent = text || '';
+  m.classList.toggle('err', !!err);
+}
+
+function renderUpdate() {
+  const a = upd.available;
+  $('#updatePill').hidden = !a;
+  if (a) $('#updatePillText').textContent = t('update.pill', { version: a.version });
+  const status = upd.checking
+    ? t('update.checking')
+    : a
+      ? t('update.availableShort', { current: upd.current, version: a.version })
+      : upd.error && upd.checked
+        ? t('update.checkFailed', { error: upd.error })
+        : t(upd.checked ? 'update.upToDate' : 'update.current', { current: upd.current });
+  $('#updateStatus').textContent = status;
+  $('#updateCheckBtn').disabled = upd.checking || upd.installing;
+  if (!a) return;
+  $('#updateTitle').textContent = t('update.title', { version: a.version });
+  $('#updateSub').textContent = t('update.sub', { current: upd.current, size: fmtBytes(a.size) });
+  const ul = $('#updateNotes');
+  ul.innerHTML = '';
+  for (const n of a.notes || []) {
+    const li = document.createElement('li');
+    li.textContent = n;
+    ul.appendChild(li);
+  }
+  ul.hidden = !(a.notes || []).length;
+  $('#updateInstallBtn').disabled = upd.installing;
+  if (upd.error && upd.installing === false && !$('#updateModal').hidden) setUpdateMsg(upd.error, true);
+}
+
+function openUpdate() {
+  if (!upd.available) return;
+  if (!upd.installing) {
+    $('#updateBar').hidden = true;
+    setUpdateMsg('');
+  }
+  renderUpdate();
+  openModal('updateModal');
+}
+
+async function installUpdate() {
+  upd.installing = true;
+  upd.error = null;
+  renderUpdate();
+  $('#updateBar').hidden = false;
+  $('#updateBar').firstElementChild.style.width = '0%';
+  setUpdateMsg(t('update.starting'));
+  try {
+    await api.installUpdate();
+  } catch (err) {
+    upd.installing = false;
+    renderUpdate();
+    setUpdateMsg(String(err?.message || err), true);
+  }
 }
 
 // ---------------------------------------------------------------- ilk açılış kurulumu

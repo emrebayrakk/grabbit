@@ -309,6 +309,25 @@ fn app_open_url(app: State<'_, AppState>, url: String) -> R {
 }
 
 #[tauri::command]
+fn update_state(app: State<'_, AppState>) -> R {
+    ok(crate::updater::payload(&app))
+}
+
+#[tauri::command]
+async fn update_check(app: State<'_, AppState>) -> R {
+    let app = app.inner().clone();
+    crate::updater::check(&app).await?;
+    ok(crate::updater::payload(&app))
+}
+
+#[tauri::command]
+async fn update_install(app: State<'_, AppState>) -> R {
+    let app = app.inner().clone();
+    crate::updater::install(&app).await?;
+    ok(Value::Null)
+}
+
+#[tauri::command]
 fn app_quit(app: State<'_, AppState>) -> R {
     app::quit(&app);
     ok(Value::Null)
@@ -317,6 +336,9 @@ fn app_quit(app: State<'_, AppState>) -> R {
 pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         state_get,
+        update_state,
+        update_check,
+        update_install,
         dl_probe,
         tools_status,
         tools_install,

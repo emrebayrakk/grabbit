@@ -39,14 +39,22 @@ pub struct App {
     pub extension_dir: PathBuf,
     pub mica: bool,
     push_pending: AtomicBool,
+    /// Bulunan güncelleme ve kurulum durumu
+    pub update: crate::updater::UpdateState,
 }
 
 pub type AppState = Arc<App>;
 
+/// Dışarıdan verilen veri klasörü: `--data=<klasör>` ya da GRABBIT_DATA (taşınabilir kullanım / test)
+pub fn custom_data_dir() -> Option<PathBuf> {
+    std::env::args()
+        .find_map(|a| a.strip_prefix("--data=").map(|d| PathBuf::from(d.trim_matches('"'))))
+        .or_else(|| std::env::var_os("GRABBIT_DATA").or_else(|| std::env::var_os("TURBO_INDIR_DATA")).map(PathBuf::from))
+}
+
 fn data_dir() -> PathBuf {
-    // Taşınabilir kullanım / test için veri klasörü dışarıdan verilebilir
-    if let Some(d) = std::env::var_os("GRABBIT_DATA").or_else(|| std::env::var_os("TURBO_INDIR_DATA")) {
-        return PathBuf::from(d);
+    if let Some(d) = custom_data_dir() {
+        return d;
     }
     let appdata = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| dirs::config_dir().unwrap_or_default());
     let dir = appdata.join("Grabbit");
@@ -121,6 +129,7 @@ pub fn run() {
                 single_seq: AtomicU32::new(0),
                 mica: supports_mica(),
                 push_pending: AtomicBool::new(false),
+                update: Default::default(),
             });
             tauri_app.manage(app.clone());
             apply_language(&app);
@@ -132,6 +141,7 @@ pub fn run() {
             create_tray(&app)?;
             wire_events(&app);
             start_clipboard_watch(&app);
+            crate::updater::start(&app);
             // yt-dlp'yi arka planda güncel tut (siteler sık değişir); uygulama günlerce tepside kalabilir
             let mm = m.clone();
             tauri::async_runtime::spawn(async move {
@@ -529,6 +539,14 @@ impl BridgeHandler for AppBridge {
 
     fn lang(&self) -> String {
         i18n::lang().into()
+    }
+
+    fn ext_version(&self) -> String {
+        std::fs::read(self.0.extension_dir.join("manifest.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v["version"].as_str().map(str::to_string))
+            .unwrap_or_default()
     }
 }
 

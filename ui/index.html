@@ -27,6 +27,7 @@
         <div id="catNav"></div>
       </nav>
       <div class="sidebar-foot">
+        <button class="update-pill" id="updatePill" hidden><span data-icon="download"></span><span id="updatePillText"></span></button>
         <div class="bridge" id="bridgeState" data-i18n-title="bridge.title">
           <span class="dot"></span><span class="label" data-i18n="bridge.label"></span>
         </div>
@@ -255,6 +256,11 @@
             <label class="check"><input type="checkbox" data-setting="minimizeToTray" /> <span data-i18n="settings.tray"></span></label>
             <label class="check"><input type="checkbox" data-setting="resumeOnStart" /> <span data-i18n="settings.resume"></span></label>
             <label class="check"><input type="checkbox" data-setting="notifications" /> <span data-i18n="settings.notify"></span></label>
+            <div class="update-row">
+              <div class="b-info"><b data-i18n="update.section"></b><small id="updateStatus"></small></div>
+              <button class="btn small" id="updateCheckBtn" data-i18n="update.checkNow"></button>
+            </div>
+            <label class="check"><input type="checkbox" data-setting="autoUpdate" /> <span data-i18n="update.auto"></span></label>
           </section>
           <section data-panel="network" hidden>
             <div class="grid-2">
@@ -365,6 +371,27 @@
       <div class="dialog-foot">
         <span class="hint" data-i18n="onboard.hint"></span>
         <button class="btn primary" id="obDone" data-i18n="onboard.finish"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="updateModal" hidden>
+    <div class="dialog update-dialog" role="dialog" aria-labelledby="updateTitle">
+      <div class="dialog-head">
+        <h2 id="updateTitle"></h2>
+        <button class="icon-btn" data-close data-i18n-title="common.close"><span data-icon="x"></span></button>
+      </div>
+      <div class="dialog-body">
+        <p class="note" id="updateSub"></p>
+        <ul class="update-notes" id="updateNotes"></ul>
+        <a href="#" id="updatePage" data-i18n="update.allNotes"></a>
+        <div class="ob-bar" id="updateBar" hidden><i></i></div>
+        <p class="update-msg" id="updateMsg" aria-live="polite"></p>
+      </div>
+      <div class="dialog-foot">
+        <span class="hint" data-i18n="update.hint"></span>
+        <button class="btn" data-close data-i18n="update.later"></button>
+        <button class="btn primary" id="updateInstallBtn"><span data-icon="download"></span> <span data-i18n="update.install"></span></button>
       </div>
     </div>
   </div>

@@ -72,10 +72,32 @@ async function pingNow() {
       const { appLang } = await chrome.storage.local.get({ appLang: '' });
       if (appLang !== info.lang) await chrome.storage.local.set({ appLang: info.lang });
     }
+    maybeSelfUpdate(info.extVersion);
     return true;
   } catch {
     return false;
   }
+}
+
+function newerVersion(a, b) {
+  const p = (v) => String(v || '').split('.').map((x) => parseInt(x, 10) || 0);
+  const [x, y] = [p(a), p(b)];
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+}
+
+/**
+ * Uygulama güncellenince yanında gelen eklenti dosyaları da yenilenir. Klasörden (paketlenmemiş) yüklenen eklenti
+ * bunu ancak yeniden yüklenince görür: uygulamanın eklentisi daha yeniyse kendini bir kez yeniden yükler.
+ * Mağazadan kurulan eklenti mağazadan güncellenir; aynı sürüm için tekrar denenmez (döngü olmaz).
+ */
+async function maybeSelfUpdate(appExt) {
+  const manifest = chrome.runtime.getManifest();
+  if (!appExt || manifest.update_url || !newerVersion(appExt, manifest.version)) return;
+  const { reloadedFor } = await chrome.storage.local.get({ reloadedFor: '' });
+  if (reloadedFor === appExt) return;
+  await chrome.storage.local.set({ reloadedFor: appExt });
+  chrome.runtime.reload();
 }
 
 async function send(payload, endpoint = '/add') {

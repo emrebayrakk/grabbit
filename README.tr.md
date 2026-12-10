@@ -54,6 +54,9 @@
 
 > Chrome, uygulamaların eklentileri sessizce kurmasına izin vermez; bu yüzden eklenti için bir kez elle tıklamak gerekir. Eklenti mağazalarda yayınlanınca bu adım tek tıka iner. İki adım da daha sonra **Ayarlar → Tarayıcı ve pano**'da bulunur.
 
+### Güncellemeler
+Grabbit yeni sürümleri GitHub'dan kendisi denetler (açılışta ve 12 saatte bir; **Ayarlar → Genel**'den kapatılabilir). Yeni sürüm çıktığında kenar çubuğunda **Güncelleme var** düğmesi belirir: **Şimdi güncelle**'ye basınca kurulum dosyası indirilir, SHA-256 ile doğrulanır, kurulur ve Grabbit yeniden açılır. İndirmeleriniz kaydedilir ve sonra kaldığı yerden sürer. Uygulamayla gelen tarayıcı eklentisi de kendini yeni sürüme yeniler; `chrome://extensions`'a tekrar girmeniz gerekmez.
+
 ## Özellikler
 
 ### Hız ve dayanıklılık
