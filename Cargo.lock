@@ -1667,7 +1667,7 @@ dependencies = [
 
 [[package]]
 name = "grabbit"
-version = "3.0.3"
+version = "3.0.4"
 dependencies = [
  "dirs 6.0.0",
  "grabbit-core",
@@ -1689,7 +1689,7 @@ dependencies = [
 
 [[package]]
 name = "grabbit-core"
-version = "3.0.3"
+version = "3.0.4"
 dependencies = [
  "aes",
  "axum",

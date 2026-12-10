@@ -89,12 +89,37 @@ fn supports_mica() -> bool {
 }
 
 fn extension_dir(app: &AppHandle) -> PathBuf {
-    let bundled = app.path().resource_dir().map(|d| d.join("extension")).unwrap_or_default();
+    let bundled = app.path().resource_dir().map(|d| plain_path(d.join("extension"))).unwrap_or_default();
     if bundled.join("manifest.json").exists() {
         return bundled;
     }
     // Geliştirme: depo içindeki klasör
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("extension").canonicalize().unwrap_or(bundled)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("extension").canonicalize().map(plain_path).unwrap_or(bundled)
+}
+
+/// Windows'un "\\?\C:\…" biçimindeki yolunu olağan "C:\…" biçimine çevirir: tarayıcının klasör seçme
+/// penceresi ve kullanıcılar ön eki tanımaz (panoya kopyalanan yol doğrudan yapıştırılabilmeli).
+pub fn plain_path(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    p
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::plain_path;
+    use std::path::PathBuf;
+    #[test]
+    fn strips_verbatim_prefix() {
+        assert_eq!(plain_path(PathBuf::from(r"\\?\C:\Users\PC\AppData\Local\Grabbit\extension")), PathBuf::from(r"C:\Users\PC\AppData\Local\Grabbit\extension"));
+        assert_eq!(plain_path(PathBuf::from(r"\\?\UNC\server\share\x")), PathBuf::from(r"\\server\share\x"));
+        assert_eq!(plain_path(PathBuf::from(r"C:\a")), PathBuf::from(r"C:\a"));
+    }
 }
 
 pub fn run() {
